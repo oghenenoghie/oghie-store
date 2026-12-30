@@ -7,9 +7,9 @@ from .serializers import CMSSectionSerializer
 
 class CMSSectionImageUrlTests(TestCase):
     # Regression guard: CMSSection.image is sometimes a real external URL
-    # (a hero slide sourced from Cloudinary or a stock-photo CDN) rather than
+    # (a hero slide sourced from a stock-photo CDN) rather than
     # an uploaded file. Serializing it through the plain ImageField used to
-    # mangle it via local/Cloudinary storage's .url() instead of passing the
+    # mangle it via the media storage's .url() instead of passing the
     # already-absolute URL straight through - see get_image_url on
     # ProductImageSerializer, which this mirrors.
     def test_external_url_is_passed_through_unchanged(self):

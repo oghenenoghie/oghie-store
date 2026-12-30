@@ -378,7 +378,6 @@ USE_TZ = True
 
 STATIC_URL = '/static/'
 STATIC_ROOT = '/tmp/staticfiles'
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedStaticFilesStorage'
 WHITENOISE_ROOT = '/tmp/staticfiles'
 
 MEDIA_URL = '/media/'
@@ -386,26 +385,51 @@ MEDIA_ROOT = BASE_DIR / 'media'
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 
-CLOUDINARY_URL = os.environ.get('CLOUDINARY_URL')
-if CLOUDINARY_URL and CLOUDINARY_URL.startswith('cloudinary://'):
-    INSTALLED_APPS += ['cloudinary_storage', 'cloudinary']
-    DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'
-    STORAGES = {
-        'default': {'BACKEND': 'cloudinary_storage.storage.MediaCloudinaryStorage'},
-        'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage'},
+STORAGES = {
+    'default': {'BACKEND': 'django.core.files.storage.FileSystemStorage'},
+    'staticfiles': {'BACKEND': 'whitenoise.storage.CompressedStaticFilesStorage'},
+}
+
+# Uploaded photos go to a Cloudflare R2 bucket, which speaks the S3 protocol.
+# All five settings are needed. R2_PUBLIC_URL is the address the bucket is
+# published at, such as https://media.example.com.
+R2 = {
+    name: os.environ.get(name, '').strip()
+    for name in ('R2_ACCOUNT_ID', 'R2_BUCKET', 'R2_ACCESS_KEY_ID', 'R2_SECRET_ACCESS_KEY', 'R2_PUBLIC_URL')
+}
+R2_ENABLED = all(R2.values())
+if R2_ENABLED:
+    from botocore.config import Config
+
+    STORAGES['default'] = {
+        'BACKEND': 'storages.backends.s3.S3Storage',
+        'OPTIONS': {
+            'endpoint_url': f"https://{R2['R2_ACCOUNT_ID']}.r2.cloudflarestorage.com",
+            'bucket_name': R2['R2_BUCKET'],
+            'access_key': R2['R2_ACCESS_KEY_ID'],
+            'secret_key': R2['R2_SECRET_ACCESS_KEY'],
+            'region_name': 'auto',
+            'custom_domain': R2['R2_PUBLIC_URL'].removeprefix('https://').rstrip('/'),
+            'querystring_auth': False,
+            # A second photo with the same name gets a new one instead of replacing the first.
+            'file_overwrite': False,
+            'object_parameters': {'CacheControl': 'public, max-age=31536000, immutable'},
+            'client_config': Config(
+                signature_version='s3v4',
+                s3={'addressing_style': 'path'},
+                request_checksum_calculation='when_required',
+                response_checksum_validation='when_required',
+            ),
+        },
     }
-elif CLOUDINARY_URL:
-    # The cloudinary package parses CLOUDINARY_URL at import time and raises
-    # ValueError for anything not starting with 'cloudinary://', which would
-    # otherwise crash every request (including static assets) via
-    # django.setup() -> AppConfig.create('cloudinary'). Skip enabling it
-    # instead so a misconfigured env var degrades to local media storage
-    # rather than taking down the whole site.
+elif any(R2.values()):
     logging.getLogger(__name__).warning(
-        "CLOUDINARY_URL is set but does not start with 'cloudinary://' "
-        "(expected cloudinary://<api_key>:<api_secret>@<cloud_name>); "
-        "ignoring it and falling back to local media storage."
+        'Photo uploads are off. Missing settings: %s', ', '.join(k for k, v in R2.items() if not v)
     )
+
+# Vercel's disk is read-only, so without R2 an upload there is refused with a
+# clear message (see oghie/uploads.py) instead of failing with a server error.
+UPLOADS_ENABLED = R2_ENABLED or not os.environ.get('VERCEL')
 
 SECURE_CONTENT_TYPE_NOSNIFF = True
 X_FRAME_OPTIONS = 'DENY'

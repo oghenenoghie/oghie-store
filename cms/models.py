@@ -1,5 +1,7 @@
 from django.db import models
 
+from oghie.uploads import refuse_upload_without_storage
+
 
 class CMSSection(models.Model):
     class SectionType(models.TextChoices):
@@ -27,3 +29,6 @@ class CMSSection(models.Model):
 
     def __str__(self):
         return self.title
+
+    def clean(self):
+        refuse_upload_without_storage(self.image)
