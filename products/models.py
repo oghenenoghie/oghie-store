@@ -1,6 +1,8 @@
 from django.core.validators import FileExtensionValidator
 from django.db import models
 
+from oghie.uploads import refuse_upload_without_storage
+
 ALLOWED_IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp']
 _image_extension_validator = FileExtensionValidator(ALLOWED_IMAGE_EXTENSIONS)
 
@@ -15,6 +17,7 @@ def validate_image_upload_or_url(value):
     if name.startswith('http://') or name.startswith('https://'):
         return
     _image_extension_validator(value)
+    refuse_upload_without_storage(value)
 
 
 class Currency(models.Model):

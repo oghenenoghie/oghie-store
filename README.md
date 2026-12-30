@@ -66,10 +66,16 @@ The API root at `/` returns a compact list of the main endpoints.
 SECRET_KEY=
 DJANGO_DEBUG=True
 DATABASE_URL=postgres://user:password@localhost:5432/oghie_store
-CLOUDINARY_URL=cloudinary://<api_key>:<api_secret>@<cloud_name>
+R2_ACCOUNT_ID=
+R2_BUCKET=
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+R2_PUBLIC_URL=https://media.example.com
 ```
 
 `DJANGO_DEBUG` defaults to `False` if unset, so set it explicitly to `True` for local development.
+
+The five `R2_` settings store uploaded photos in a Cloudflare R2 bucket. The key needs Object Read & Write on that bucket only, and `R2_PUBLIC_URL` is the custom domain connected to it. Without them, local development saves photos to `media/`, and a Vercel deployment refuses uploads with a message. Products can still show photos hosted elsewhere.
 
 `DATABASE_URL` falls back to a local sqlite file when unset, but only for local development — **on Vercel, `DATABASE_URL` is required.** The deployment filesystem is read-only outside `/tmp`, so without a real Postgres `DATABASE_URL` the app cannot write sessions, admin changes, orders, etc. Set it in the Vercel project's environment variables to your Postgres connection string.
 

@@ -1,10 +1,17 @@
 import importlib
+import io
 import os
 from unittest import mock
 
-from django.test import SimpleTestCase
+from django.contrib.auth.models import User
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import SimpleTestCase, TestCase, override_settings
+from PIL import Image
+from rest_framework.test import APIClient
 
+from cms.models import CMSSection
 from oghie import settings as settings_module
+from products.models import Category, Product, ProductImage
 
 
 class ServerlessConnectionPoolingTests(SimpleTestCase):
@@ -61,39 +68,70 @@ class SupabasePoolerPortTests(SimpleTestCase):
             self.assertEqual(settings_module.DATABASES['default']['PORT'], 5432)
 
 
-class CloudinaryUrlConfigTests(SimpleTestCase):
-    """Guards against a malformed CLOUDINARY_URL crashing every request.
+R2_ENV = {
+    'R2_ACCOUNT_ID': 'account', 'R2_BUCKET': 'photos', 'R2_ACCESS_KEY_ID': 'key',
+    'R2_SECRET_ACCESS_KEY': 'secret', 'R2_PUBLIC_URL': 'https://media.example.com/',
+}
 
-    The cloudinary package parses CLOUDINARY_URL at import time and raises
-    ValueError for anything not starting with 'cloudinary://'. Since that
-    import happens during django.setup(), a bad value (e.g. one missing the
-    scheme) took down the entire site with a 500, including static assets.
-    """
 
+class PhotoStorageSettingsTests(SimpleTestCase):
     def tearDown(self):
         importlib.reload(settings_module)
 
-    def test_malformed_cloudinary_url_is_ignored(self):
-        with mock.patch.dict(os.environ, {'CLOUDINARY_URL': 'api_key:api_secret@cloud_name'}):
-            importlib.reload(settings_module)
-            self.assertNotIn('cloudinary', settings_module.INSTALLED_APPS)
-            self.assertNotIn('cloudinary_storage', settings_module.INSTALLED_APPS)
+    def _settings(self, **env):
+        with mock.patch.dict(os.environ, env):
+            os.environ['DATABASE_URL'] = 'postgres://u:p@h/db'
+            for name in {*R2_ENV, 'VERCEL'} - env.keys():
+                os.environ.pop(name, None)
+            return importlib.reload(settings_module)
 
-    def test_wellformed_cloudinary_url_enables_cloudinary_storage(self):
-        with mock.patch.dict(os.environ, {'CLOUDINARY_URL': 'cloudinary://api_key:api_secret@cloud_name'}):
-            importlib.reload(settings_module)
-            self.assertIn('cloudinary', settings_module.INSTALLED_APPS)
-            self.assertIn('cloudinary_storage', settings_module.INSTALLED_APPS)
-            self.assertEqual(
-                settings_module.STORAGES['default']['BACKEND'],
-                'cloudinary_storage.storage.MediaCloudinaryStorage',
-            )
+    def test_all_settings_turn_r2_on(self):
+        settings = self._settings(VERCEL='1', **R2_ENV)
+        options = settings.STORAGES['default']['OPTIONS']
+        self.assertEqual(options['endpoint_url'], 'https://account.r2.cloudflarestorage.com')
+        self.assertEqual(options['custom_domain'], 'media.example.com')
+        self.assertTrue(settings.UPLOADS_ENABLED)
 
-    def test_missing_cloudinary_url_falls_back_to_default_storage(self):
-        with mock.patch.dict(os.environ, {}, clear=False):
-            os.environ.pop('CLOUDINARY_URL', None)
-            importlib.reload(settings_module)
-            self.assertNotIn('cloudinary', settings_module.INSTALLED_APPS)
+    def test_a_missing_setting_turns_uploads_off_on_vercel_only(self):
+        incomplete = {k: v for k, v in R2_ENV.items() if k != 'R2_SECRET_ACCESS_KEY'}
+        with self.assertLogs(settings_module.__name__, 'WARNING') as log:
+            settings = self._settings(VERCEL='1', **incomplete)
+        self.assertIn('R2_SECRET_ACCESS_KEY', log.output[0])
+        self.assertFalse(settings.UPLOADS_ENABLED)
+        self.assertIn('FileSystemStorage', settings.STORAGES['default']['BACKEND'])
+        self.assertTrue(self._settings().UPLOADS_ENABLED)
+
+    def test_static_files_keep_their_storage(self):
+        for env in ({}, R2_ENV):
+            self.assertIn('whitenoise', self._settings(**env).STORAGES['staticfiles']['BACKEND'])
+
+
+class UploadsOffTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.client.force_authenticate(User.objects.create_superuser('boss', password='x'))
+        self.category = Category.objects.create(name='Belts', slug='belts')
+        self.product = Product.objects.create(name='Belt', slug='belt', category=self.category, price=1)
+
+    def _photo(self):
+        data = io.BytesIO()
+        Image.new('RGB', (2, 2)).save(data, 'PNG')
+        return SimpleUploadedFile('a.png', data.getvalue(), 'image/png')
+
+    @override_settings(UPLOADS_ENABLED=False)
+    def test_uploads_are_refused_with_a_message(self):
+        for url, data in (
+            ('/api/products/images/', {'product': self.product.pk, 'image': self._photo()}),
+            ('/api/cms/sections/', {'title': 'A', 'slug': 'a', 'image': self._photo()}),
+        ):
+            response = self.client.post(url, data, format='multipart')
+            self.assertEqual(response.status_code, 400, response.content)
+            self.assertIn('not set up', str(response.json()['image']))
+
+    @override_settings(UPLOADS_ENABLED=False)
+    def test_a_linked_photo_can_still_be_saved(self):
+        ProductImage(product=self.product, image='https://example.com/a').full_clean()
+        CMSSection(title='A', slug='a', body='b', image='https://example.com/a').full_clean()
 
 
 class SigningKeyTests(SimpleTestCase):
