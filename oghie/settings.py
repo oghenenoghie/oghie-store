@@ -11,6 +11,7 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
 import logging
+import hashlib
 import os
 from pathlib import Path
 
@@ -30,6 +31,13 @@ SECRET_KEY = 'django-insecure-3!lk4on_*gy8um34369tlcf#)-fs9a9^nz!moq%=k)hy*9q=yj
 
 # SECURITY WARNING: don't run with debug turned on in production!
 SECRET_KEY = os.environ.get('SECRET_KEY', SECRET_KEY)
+
+# The default above is for local use only. Without SECRET_KEY, a deployment
+# takes its key from DATABASE_URL, which is private to it.
+if os.environ.get('VERCEL') and not os.environ.get('SECRET_KEY') and os.environ.get('DATABASE_URL'):
+    SECRET_KEY = hashlib.sha256(
+        b'oghie-store signing key:' + os.environ['DATABASE_URL'].encode()
+    ).hexdigest()
 
 DEBUG = os.environ.get('DJANGO_DEBUG', 'False') == 'True'
 

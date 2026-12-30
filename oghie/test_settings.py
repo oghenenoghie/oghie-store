@@ -94,3 +94,21 @@ class CloudinaryUrlConfigTests(SimpleTestCase):
             os.environ.pop('CLOUDINARY_URL', None)
             importlib.reload(settings_module)
             self.assertNotIn('cloudinary', settings_module.INSTALLED_APPS)
+
+
+class SigningKeyTests(SimpleTestCase):
+    """A deployment must not use the key meant for local work."""
+
+    def tearDown(self):
+        importlib.reload(settings_module)
+
+    def _key(self, **env):
+        with mock.patch.dict(os.environ, {'DATABASE_URL': 'postgres://u:p@h/db', **env}):
+            os.environ.pop('SECRET_KEY', None) if 'SECRET_KEY' not in env else None
+            return importlib.reload(settings_module).SECRET_KEY
+
+    def test_deployment_does_not_use_the_local_key(self):
+        self.assertNotIn('insecure', self._key(VERCEL='1'))
+
+    def test_own_key_wins(self):
+        self.assertEqual(self._key(VERCEL='1', SECRET_KEY='mine'), 'mine')
